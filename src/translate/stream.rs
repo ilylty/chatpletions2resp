@@ -1,16 +1,18 @@
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::collections::HashMap;
 use chrono::Utc;
 use uuid::Uuid;
 
 pub struct StreamState {
     pub response_id: String,
+    pub reasoning_item_id: String,
     pub created: i64,
     pub model: String,
     
     // Tracking indices and state
     pub first_chunk: bool,
-    pub text_added: HashMap<i32, bool>,
+    pub text_added: HashSet<i32>,
     pub text_builders: HashMap<i32, String>,
     
     pub reasoning_added: bool,
@@ -19,6 +21,7 @@ pub struct StreamState {
     pub tool_added: HashMap<String, bool>,
     pub tool_args: HashMap<String, String>,
     pub tool_names: HashMap<String, String>,
+    pub tool_call_ids: HashMap<String, String>,
     
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
@@ -28,18 +31,22 @@ pub struct StreamState {
 
 impl StreamState {
     pub fn new(model: String) -> Self {
+        let response_id = format!("resp_{}", Uuid::new_v4().to_string().replace("-", "")[..16].to_string());
+        let reasoning_item_id = format!("rs_{}", &response_id[5..]);
         Self {
-            response_id: format!("resp_{}", Uuid::new_v4().to_string().replace("-", "")[..16].to_string()),
+            reasoning_item_id,
+            response_id,
             created: Utc::now().timestamp(),
             model,
             first_chunk: true,
-            text_added: HashMap::new(),
+            text_added: HashSet::new(),
             text_builders: HashMap::new(),
             reasoning_added: false,
             reasoning_builder: String::new(),
             tool_added: HashMap::new(),
             tool_args: HashMap::new(),
             tool_names: HashMap::new(),
+            tool_call_ids: HashMap::new(),
             prompt_tokens: 0,
             completion_tokens: 0,
             output_items: Vec::new(),
@@ -77,39 +84,41 @@ impl StreamState {
 
                 // Reasoning
                 if let Some(reasoning) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
-                    if !self.reasoning_added {
-                        self.reasoning_added = true;
-                        events.push(("response.output_item.added".to_string(), json!({
-                            "type": "response.output_item.added",
+                    if !reasoning.is_empty() {
+                        if !self.reasoning_added {
+                            self.reasoning_added = true;
+                            events.push(("response.output_item.added".to_string(), json!({
+                                "type": "response.output_item.added",
+                                "output_index": 0,
+                                "item": {
+                                    "id": self.reasoning_item_id,
+                                    "type": "reasoning",
+                                    "status": "in_progress"
+                                }
+                            })));
+                            events.push(("response.reasoning_summary_part.added".to_string(), json!({
+                                "type": "response.reasoning_summary_part.added",
+                                "output_index": 0,
+                                "item_id": self.reasoning_item_id,
+                                "part": {"type": "summary_text", "text": ""}
+                            })));
+                        }
+                        self.reasoning_builder.push_str(reasoning);
+                        events.push(("response.reasoning_summary_text.delta".to_string(), json!({
+                            "type": "response.reasoning_summary_text.delta",
                             "output_index": 0,
-                            "item": {
-                                "id": format!("rs_{}", &self.response_id[5..]),
-                                "type": "reasoning",
-                                "status": "in_progress"
-                            }
-                        })));
-                        events.push(("response.reasoning_summary_part.added".to_string(), json!({
-                            "type": "response.reasoning_summary_part.added",
-                            "output_index": 0,
-                            "item_id": format!("rs_{}", &self.response_id[5..]),
-                            "part": {"type": "summary_text", "text": ""}
+                            "item_id": self.reasoning_item_id,
+                            "delta": reasoning
                         })));
                     }
-                    self.reasoning_builder.push_str(reasoning);
-                    events.push(("response.reasoning_summary_text.delta".to_string(), json!({
-                        "type": "response.reasoning_summary_text.delta",
-                        "output_index": 0,
-                        "item_id": format!("rs_{}", &self.response_id[5..]),
-                        "delta": reasoning
-                    })));
                 }
 
                 // Content
                 if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
                     if !content.is_empty() {
                         let item_id = format!("msg_{}_{}", self.response_id, index);
-                        if !self.text_added.get(&index).cloned().unwrap_or(false) {
-                            self.text_added.insert(index, true);
+                        if !self.text_added.contains(&index) {
+                            self.text_added.insert(index);
                             events.push(("response.output_item.added".to_string(), json!({
                                 "type": "response.output_item.added",
                                 "output_index": index + 1,
@@ -152,6 +161,7 @@ impl StreamState {
                         
                         if let Some(id) = call_id {
                             self.tool_added.insert(state_key.clone(), true);
+                            self.tool_call_ids.insert(state_key.clone(), id.clone());
                             let item_id = format!("fc_{}", id);
                             events.push(("response.output_item.added".to_string(), json!({
                                 "type": "response.output_item.added",
@@ -183,11 +193,12 @@ impl StreamState {
                     }
                 }
 
-                // Finish
-                if let Some(_finish) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                // Finish (only when non-empty, e.g. "stop", "length")
+                if let Some(finish) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                    if !finish.is_empty() {
                     // Close reasoning if active
                     if self.reasoning_added {
-                        let rid = format!("rs_{}", &self.response_id[5..]);
+                        let rid = &self.reasoning_item_id;
                         events.push(("response.reasoning_summary_text.done".to_string(), json!({
                             "type": "response.reasoning_summary_text.done",
                             "item_id": rid,
@@ -249,9 +260,56 @@ impl StreamState {
                         }));
                         self.text_builders.remove(&index);
                     }
-                }
-            }
-        }
+
+                    // Close tool calls for this choice index
+                    let prefix = format!("{}_", index);
+                    let tc_keys: Vec<String> = self.tool_added.keys()
+                        .filter(|k| k.starts_with(&prefix))
+                        .cloned()
+                        .collect();
+                    for key in &tc_keys {
+                        let call_id = self.tool_call_ids.get(key).cloned().unwrap_or_default();
+                        let item_id = format!("fc_{}", call_id);
+                        let name = self.tool_names.get(key).cloned().unwrap_or_default();
+                        let args = self.tool_args.get(key).cloned().unwrap_or_default();
+                        let idx: i32 = key.split('_').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+
+                        events.push(("response.function_call_arguments.done".to_string(), json!({
+                            "type": "response.function_call_arguments.done",
+                            "item_id": item_id,
+                            "output_index": index + 2 + idx,
+                            "arguments": args
+                        })));
+                        events.push(("response.output_item.done".to_string(), json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "id": item_id,
+                                "type": "function_call",
+                                "status": "completed",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": args
+                            }
+                        })));
+                        self.output_items.push(json!({
+                            "id": item_id,
+                            "type": "function_call",
+                            "status": "completed",
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments": args
+                        }));
+                    }
+                    for key in &tc_keys {
+                        self.tool_added.remove(key);
+                        self.tool_call_ids.remove(key);
+                        self.tool_names.remove(key);
+                        self.tool_args.remove(key);
+                    }
+                    } // close inner if !finish.is_empty()
+                } // close outer if let finish
+            } // close for choice
+        } // close if let choices
 
         events
     }

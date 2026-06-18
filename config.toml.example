@@ -1,6 +1,8 @@
 [server]
 listen = "0.0.0.0:8317"
 api_keys = ["sk-proxy-admin-123"]
+# Enable verbose upstream request/response logging (default: false)
+# debug = true
 
 [upstream]
 base_url = "https://api.deepseek.com"

@@ -1,6 +1,6 @@
 [package]
-name = "responses-proxy"
-version = "0.0.1"
+name = "chatpletions2resp"
+version = "0.1.0"
 edition = "2021"
 
 [dependencies]

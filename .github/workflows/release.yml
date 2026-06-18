@@ -92,24 +92,24 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/responses-proxy dist/responses-proxy-${{ matrix.target }}${{ matrix.ext }}
+          cp target/${{ matrix.target }}/release/chatpletions2resp dist/chatpletions2resp-${{ matrix.target }}${{ matrix.ext }}
           cd dist
-          tar -czf responses-proxy-${{ matrix.target }}.tar.gz responses-proxy-${{ matrix.target }}${{ matrix.ext }}
-          sha256sum responses-proxy-${{ matrix.target }}.tar.gz > responses-proxy-${{ matrix.target }}.tar.gz.sha256
+          tar -czf chatpletions2resp-${{ matrix.target }}.tar.gz chatpletions2resp-${{ matrix.target }}${{ matrix.ext }}
+          sha256sum chatpletions2resp-${{ matrix.target }}.tar.gz > chatpletions2resp-${{ matrix.target }}.tar.gz.sha256
 
       - name: Package artifacts (Windows)
         if: runner.os == 'Windows'
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/responses-proxy.exe dist/responses-proxy-${{ matrix.target }}.exe
+          cp target/${{ matrix.target }}/release/chatpletions2resp.exe dist/chatpletions2resp-${{ matrix.target }}.exe
           cd dist
-          7z a responses-proxy-${{ matrix.target }}.zip responses-proxy-${{ matrix.target }}.exe
-          certutil -hashfile responses-proxy-${{ matrix.target }}.zip SHA256 | Select-String -Pattern '^[0-9a-fA-F]+' | Set-Content responses-proxy-${{ matrix.target }}.zip.sha256
+          7z a chatpletions2resp-${{ matrix.target }}.zip chatpletions2resp-${{ matrix.target }}.exe
+          certutil -hashfile chatpletions2resp-${{ matrix.target }}.zip SHA256 | Select-String -Pattern '^[0-9a-fA-F]+' | Set-Content chatpletions2resp-${{ matrix.target }}.zip.sha256
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: responses-proxy-${{ matrix.target }}
+          name: chatpletions2resp-${{ matrix.target }}
           path: dist/*
           retention-days: 30
 

@@ -15,16 +15,25 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     let config_path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "config.toml".to_string());
     let config = Arc::new(config::Config::load(&config_path)?);
+
+    // Build log filter: suppress upstream_raw debug logs unless config.debug is true
+    let filter = if config.server.debug {
+        EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("info"))
+    } else {
+        EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("info"))
+            .add_directive("upstream_raw=off".parse().unwrap())
+    };
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .init();
+
     let listen_addr: SocketAddr = config.server.listen.parse()?;
 
     let api_keys = Arc::new(config.server.api_keys.clone());

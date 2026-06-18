@@ -14,12 +14,20 @@ pub struct Config {
 pub struct ServerConfig {
     pub listen: String,
     pub api_keys: Vec<String>,
+    #[serde(default)]
+    pub debug: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct UpstreamConfig {
     pub base_url: String,
     pub api_keys: Vec<String>,
+    #[serde(default = "default_upstream_path")]
+    pub path: String,
+}
+
+fn default_upstream_path() -> String {
+    "/v1/chat/completions".to_string()
 }
 
 impl Config {

@@ -30,7 +30,7 @@ impl UpstreamClient {
         &self,
         body: serde_json::Value,
     ) -> reqwest::Result<reqwest::Response> {
-        let url = format!("{}/v1/chat/completions", self.config.upstream.base_url);
+        let url = format!("{}{}", self.config.upstream.base_url, self.config.upstream.path);
         let api_key = self.get_api_key();
 
         self.client
