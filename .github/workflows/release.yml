@@ -52,6 +52,11 @@ jobs:
             ext: ''
             archive: tar.gz
             use-cross: true
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+            ext: ''
+            archive: tar.gz
+            use-cross: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             ext: .exe
