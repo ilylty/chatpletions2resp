@@ -1,0 +1,257 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create as draft'
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: 'Release notes (optional)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux glibc
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            arch: amd64
+            libc: gnu
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            arch: arm64
+            libc: gnu
+          
+          # Linux musl (static linking)
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            arch: amd64
+            libc: musl
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            arch: arm64
+            libc: musl
+          
+          # Windows
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            arch: amd64
+            libc: msvc
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+            arch: arm64
+            libc: msvc
+          
+          # macOS
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            arch: amd64
+            libc: darwin
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            arch: arm64
+            libc: darwin
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross
+        if: runner.os == 'Linux' && matrix.libc == 'musl'
+        run: cargo install cross --git https://github.com/cross-rs/cross
+
+      - name: Build (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Build (Linux musl with cross)
+        if: runner.os == 'Linux' && matrix.libc == 'musl'
+        run: cross build --release --target ${{ matrix.target }}
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package artifacts (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/chatpletions2resp dist/chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}
+          cd dist
+          tar -czf chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}.tar.gz chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}
+          sha256sum chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}.tar.gz > chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}.tar.gz.sha256
+
+      - name: Package artifacts (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/chatpletions2resp.exe dist/chatpletions2resp-windows-${{ matrix.arch }}-${{ matrix.libc }}.exe
+          cd dist
+          7z a chatpletions2resp-windows-${{ matrix.arch }}-${{ matrix.libc }}.zip chatpletions2resp-windows-${{ matrix.arch }}-${{ matrix.libc }}.exe
+          certutil -hashfile chatpletions2resp-windows-${{ matrix.arch }}-${{ matrix.libc }}.zip SHA256 > chatpletions2resp-windows-${{ matrix.arch }}-${{ matrix.libc }}.zip.sha256
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatpletions2resp-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.libc }}
+          path: dist/*
+          retention-days: 30
+
+  release:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          git push origin "v${VERSION}"
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Prepare release assets
+        run: |
+          cd dist
+          find . -type f -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' | xargs -I {} mv {} ..
+          cd ..
+          rm -rf dist
+
+      - name: Create release notes
+        env:
+          VERSION: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          cat > release_notes.md << 'EOF'
+          ## 🎉 What's New
+          
+          ### Features
+          - OpenAI `/v1/responses` API format support
+          - Streaming and non-streaming responses
+          - Multi-platform binaries (Windows, Linux, macOS)
+          - Static linking support (musl)
+          - Configurable upstream endpoints
+          - Model name mapping
+          - Automatic load balancing
+          
+          ### Changes
+          EOF
+          
+          if [ -n "$RELEASE_NOTES" ]; then
+            echo "" >> release_notes.md
+            echo "### Additional Notes" >> release_notes.md
+            echo "$RELEASE_NOTES" >> release_notes.md
+          fi
+          
+          cat >> release_notes.md << 'EOF'
+          
+          ## 📦 Installation
+          
+          ### Linux (glibc)
+          ```bash
+          wget https://github.com/${{ github.repository }}/releases/download/v${VERSION}/chatpletions2resp-ubuntu-amd64-gnu.tar.gz
+          tar -xzf chatpletions2resp-ubuntu-amd64-gnu.tar.gz
+          ./chatpletions2resp-ubuntu-amd64-gnu
+          ```
+          
+          ### Linux (musl - static)
+          ```bash
+          wget https://github.com/${{ github.repository }}/releases/download/v${VERSION}/chatpletions2resp-ubuntu-amd64-musl.tar.gz
+          tar -xzf chatpletions2resp-ubuntu-amd64-musl.tar.gz
+          ./chatpletions2resp-ubuntu-amd64-musl
+          ```
+          
+          ### Windows
+          1. Download `chatpletions2resp-windows-amd64-msvc.zip`
+          2. Extract and run `chatpletions2resp-windows-amd64-msvc.exe`
+          
+          ### macOS
+          ```bash
+          # Intel Mac
+          wget https://github.com/${{ github.repository }}/releases/download/v${VERSION}/chatpletions2resp-macos-amd64-darwin.tar.gz
+          tar -xzf chatpletions2resp-macos-amd64-darwin.tar.gz
+          ./chatpletions2resp-macos-amd64-darwin
+          
+          # Apple Silicon
+          wget https://github.com/${{ github.repository }}/releases/download/v${VERSION}/chatpletions2resp-macos-arm64-darwin.tar.gz
+          tar -xzf chatpletions2resp-macos-arm64-darwin.tar.gz
+          ./chatpletions2resp-macos-arm64-darwin
+          ```
+          
+          ## 🔧 Configuration
+          
+          Create a `config.toml` file:
+          
+          ```toml
+          [server]
+          host = "127.0.0.1"
+          port = 8080
+          
+          [upstream]
+          url = "https://api.openai.com"
+          api_key = "your-api-key"
+          
+          [models]
+          "gpt-4" = "gpt-4"
+          "claude-3-opus" = "claude-3-opus-20240229"
+          ```
+          
+          Run with: `chatpletions2resp --config config.toml`
+          
+          ## 📚 Documentation
+          
+          See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for full documentation.
+          
+          ## 🐛 Bug Reports
+          
+          Please report issues on our [issue tracker](https://github.com/${{ github.repository }}/issues).
+          EOF
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: Release v${{ inputs.version }}
+          body_path: release_notes.md
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          files: |
+            *.tar.gz
+            *.zip
+            *.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

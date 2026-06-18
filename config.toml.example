@@ -1,0 +1,12 @@
+[server]
+listen = "0.0.0.0:8317"
+api_keys = ["sk-proxy-admin-123"]
+
+[upstream]
+base_url = "https://api.deepseek.com"
+api_keys = ["sk-your-deepseek-key-here"]
+
+[models]
+"deepseek-chat" = "deepseek-v3"
+"deepseek-reasoner" = "deepseek-r1"
+"gpt-4o" = "deepseek-v3"
